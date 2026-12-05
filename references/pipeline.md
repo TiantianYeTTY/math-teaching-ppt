@@ -77,6 +77,7 @@ PPT_DECK_NAME=<交付文件名> python scripts/color_audit.py > out/color_audit.
 | 合并页底部内容被裁切 | 合并 est 是否超 7.45 物理线；force 合并后是否渲染实测 ≤7.49 | EA-68 |
 | 表格某列表头文字换行 | table_col_widths 是否先扣表头整行宽最小值 | EA-71 |
 | 小标题孤零零在页尾/页首 | 小节引导块是否与内容同页（move_block_next / new_page 吸收） | EA-72/49 |
+| 选择题被拆成"题干页+表格续页"两页（拆分太散） | est 对表格页虚高 0.7~0.9in——merge_next+compact（est>7.45 时 force+渲染实测） | EA-77 |
 
 ## 5b. 手工页级 override 与图高限额（用户点名"某两页并一页/某图挪页/大标题起新页"时用）
 
@@ -146,6 +147,12 @@ PPT_DECK_NAME=<交付文件名> python scripts/color_audit.py > out/color_audit.
    est 通过≠渲染不越底，validate pic/形状越界项 + check_render bbox + 逐页目检三重把关。
 8. **模块级副作用**：plan_slides import 即重跑分页写 json（EA-76）——读 json 前确认配置未动；
    通用化只在 skill 副本做。
+9. **选择题专项（EA-77，"之前做的很差、拆分太散"的根治）**：一道选择题（题干+选项+答案+
+   选项拆解表+解题策略）的目标形态是**一页 PPT**。est 对这类页系统性虚高 0.7~0.9in
+   （表格全分式行级系数+段尾累计+行高口径叠加），自动分页会全部判超容量拆成两页——
+   决策树：自动 repack → est≤7.45 直接 merge_next+compact → est>7.45 且用户点名则
+   force+渲染实测（≤7.49 保留）→ 超物理底才拆回。六年级终版 2.3~2.10 八道全部单页，
+   实测合并页内容底 7.47in 全过。
 
 ## 6. 验收清单（逐项打勾，缺一不交付）
 
