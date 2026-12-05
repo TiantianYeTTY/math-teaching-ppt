@@ -24,12 +24,22 @@ BLOCKS = D["blocks"]
 RID2T = D["rid2target"]
 IMG_INFO = D["img_info"]
 
-CALIB = float(os.environ.get("PPT_CALIB", "1.0"))  # 渲染反馈迭代用全局校准系数
+CALIB = float(os.environ.get("PPT_CALIB", "1.0"))
+# tight 页状态：est 段尾项随页级段距压缩切换（spcAft 6pt→2pt，差 0.056in/段）。
+# plan 判定（PL_group_fill_top）与 build 框高必须同口径，否则压缩只缩文字框内
+# 空白、框高不缩 → y 推进不变 → 越底（p15/p24/p60/p69/p71 教训）
+CUR_TIGHT = False  # 渲染反馈迭代用全局校准系数
+# 2026-12-04 定稿：CALIB 保持 1.0（est=真实口径，build 框高与文字实际高度一致 →
+# 段间空隙均匀，修复"间距不一致"）；分页放宽由 CONTENT_H=5.75 承担。
+# 实测依据（LO PDF bbox，字体行高与真机一致）：2.4 合并内容 5.0in 底 6.14 ✓ 可合；
+# 2.3 合并 LO 底已 7.17 越底、真机表格分式撑行后 ≈7.6 ✗ 物理放不下 → 保持拆页。
 
 CONTENT_W = 12.33
-CONTENT_H = 5.60        # 规划容量（构建放置区到 7.00，余量吸收公式渲染高度差）
+CONTENT_H = 5.75        # 规划容量（2026-12-05 定稿：字号统一 1.0 由"1.0 档先行拆页"实现，
+                        # 可用区 1.14→7.00 共 5.86in；est 已精确化（tall 2.75/表格+0.09/块间 0.06 对齐
+                        # build 口径），5.75 判定 = 真机底 ≤6.89 < 7.00 ✓；2.4 实测 5.0in 可合，2.3 实测 6.03in 物理放不下保持拆页）
 BODY_FONT = 16.0
-TABLE_FONT = 12.0
+TABLE_FONT = 14.0   # 2026-12-05 用户定：表格字号放大（12pt 看不清）且不随页档缩放
 GAP = 0.12
 SCALES = [1.0, 0.94, 0.9, 0.86, 0.82]
 MIN_PACK = 0.9          # 页内追加组的最低档
@@ -42,7 +52,9 @@ MIN_SC = 0.86           # 整组放置/拆块的最低档
 # 九年级 v2 首轮按清单顺序猜全部错位一格）。取值方法：估算器网格搜索 (scale × cap) 找
 # 图片最大可保留值；九年级 v2 定稿取值供量级参考：image3=1.6 / image5=1.0 /
 # image6=0.8(配0.78档) / image13=1.0
-IMG_MAX_H = {}   # 按项目填写；空 = 全部走默认限高（2.2in）
+IMG_MAX_H = {}   # 按项目填写（键=文件名，值=限高 in；文件名以 content.json rid2target 实查为准，EA-46）；空 = 全部走默认限高（2.2in）
+# 用法（六年级 2026-12-04/05）：图随"图+图注上提题干页"后原尺寸使页推进超物理页高时，限高 1.5in（等比缩图不改字号）；
+# 改 IMG_MAX_H 后必须重跑 plan 核对每页布局（EA-46/47/48）
 
 # 用户指定（2026-10-21）：组尾两页合并为一页，值为允许的最低档位。
 # "5.3 双直角斜边中线与函数综合（立达中学 第 25 题）"原 46/47 两页合并
@@ -72,15 +84,18 @@ def is_bold_start(b):
 
 def est_para_h(b, font):
     has_math = any("math" in r for r in b.get("runs", []))
-    # 分层余量：段落含分式/根号/求和结构（真渲染撑行）才用 1.95；
-    # 仅上标/线性公式不撑行，用 1.58 保持 v4 布局密度
+    # 行高口径（2026-12-04 深夜按 LO bbox 实测二次校准）：
+    # 纯文本与线性公式（x²、|a|≥0 等行内小式）真机不撑行 → 同 1.72（16×1.32×1.3 行距）；
+    # 原线性 1.95 系数高估 12% → 含公式段框底残差 → 板块段间距 37~102pt 不均（用户实测）；
+    # 行内分式真机撑行 ≈0.47in/行 → 2.11 档；原 2.75 是显示公式口径，混排段高估 0.15/行
+    # → 选择题题干与选项间距过大（p7/p9/p15 用户实测）。"字号×lf"= 行高 in 口径
     has_tall_math = has_math and any(
         HAS_TALL.search(r["math"]) for r in b.get("runs", []) if "math" in r)
-    lf = (1.95 if has_tall_math else (1.58 if has_math else 1.45)) * CALIB
+    lf = (2.11 if has_tall_math else 1.72) * CALIB
     wpt = 0.0
     for r in b.get("runs", []):
         if "t" in r:
-            t = r["t"].replace("\t", "    ")
+            t = r["t"].replace("\t", "  ")   # tab 计宽 2 空格（与 build 渲染同口径，4 空格曾致选项行折行虚估 1 行）
             wpt += sum(1.0 if ord(c) > 0x2E80 else 0.60 for c in t) * font
         elif "math" in r:
             wpt += (len("".join(M_T.findall(r["math"]))) * 0.80 + 2.4) * font
@@ -90,15 +105,16 @@ def est_para_h(b, font):
     # 0.45 不足（六年级 EA-39：估 1 行实 2 行与下一条重叠）
     line_w = (CONTENT_W - 0.85) * 72
     lines = max(1, math.ceil(wpt / line_w))
-    return lines * font * lf / 72 + 0.07 * CALIB
+    # 段尾项：段后距 + 微余量；tight 页 spcAft 2pt → 0.054（与 build CUR_SPC_AFT=2 同口径）
+    return lines * font * lf / 72 + (0.03 if CUR_TIGHT else 0.11) * CALIB
 
 def est_math_h(b, font):
     xml = "".join(r["math"] for r in b["runs"] if "math" in r)
     wide = sum(len("".join(M_T.findall(x))) for x in [xml]) * 0.80 * font
     if wide > (CONTENT_W - 0.5) * 72:
-        return 3.0 * font * 1.6 / 72 * CALIB + 0.1
-    tall = 2.8 if HAS_TALL.search(xml) else 2.0
-    return tall * font * 1.6 / 72 * CALIB + 0.1
+        return 3.2 * font * 1.6 / 72 * CALIB + 0.13
+    tall = 3.3 if HAS_TALL.search(xml) else 2.3
+    return tall * font * 1.6 / 72 * CALIB + 0.13
 
 def table_col_widths(tbl, font):
     ncol = max(len(row["cells"]) for row in tbl["rows"])
@@ -111,6 +127,23 @@ def table_col_widths(tbl, font):
     weights = [max(w, 2.5) for w in weights]
     s = sum(weights)
     widths = [max(0.5, min(6.2, w / s * CONTENT_W)) for w in weights]
+    # 表头行不换行（用户 2026-12-05："序号"两字曾被换行）：每列最小宽 ≥ 表头
+    # 整行文字宽 + 左右 margin；先扣各列最小宽，剩余宽度再按内容权重分配
+    hdr = tbl["rows"][0]["cells"]
+    mins = []
+    for ci, c in enumerate(hdr):
+        t = "".join(p2text(p) for p in c["paras"]).replace("\t", "  ")
+        w_need = sum(1.0 if ord(ch) > 0x2E80 else 0.6 for ch in t) * 1.1 * font / 72 + 0.18
+        mins.append(min(max(0.5, w_need), CONTENT_W * 0.5))
+    fixed = sum(mins)
+    if fixed < CONTENT_W:
+        rest = CONTENT_W - fixed
+        ws = [max(0.05, w) for w in weights]
+        s2 = sum(ws)
+        widths = [mins[ci] + rest * ws[ci] / s2 for ci in range(len(widths))]
+    else:
+        k2 = CONTENT_W / fixed
+        widths = [m * k2 for m in mins]
     k = CONTENT_W / sum(widths)
     return [w * k for w in widths]
 
@@ -132,16 +165,25 @@ def est_table_h(tbl, font, widths=None):
     total = 0.12
     for ri, row in enumerate(tbl["rows"]):
         lines = 1
+        row_math = row_tall = False
         for ci, c in enumerate(row["cells"]):
             t = "".join(p2text(p) for p in c["paras"])
             ml = sum(math_len(p) for p in c["paras"])
+            for p in c["paras"]:
+                for r in p.get("runs", []):
+                    if "math" in r:
+                        row_math = True
+                        if HAS_TALL.search(r["math"]):
+                            row_tall = True
             wlen = sum(1.0 if ord(ch) > 0x2E80 else 0.60 for ch in t) + ml
             if wlen == 0:
                 continue
             cpl = max(4.0, (widths[ci] - 0.14) * 72 / (font * 1.02))
             lines = max(lines, math.ceil(wlen / cpl))
-        rf = 1.44 * CALIB
-        total += lines * font * rf / 72 + 0.13
+        # 行高倍数与 build_table 同口径（2026-12-04）：纯文字 1.60 / 线性公式 1.95 /
+        # 分式根号撑行 2.20（公式字号=表格字号×1.125，撑行按公式字号计）
+        rf = (2.20 if row_tall else (1.95 if row_math else 1.60)) * CALIB
+        total += lines * font * rf / 72 + 0.09   # 对齐 build_table 行高缓冲（原 0.13 高估 0.22/5行）
     return total
 
 def est_block_h(b, font, tfont):
@@ -252,7 +294,8 @@ def unit_h(u, font, tfont):
     if u["kind"] == "tablepart":
         return est_table_h({"rows": u["rows"]}, tfont, u.get("widths"))
     if u["kind"] == "stem":
-        return sum(est_block_h(BLOCKS[i], font, tfont) for i in u["blocks"]) + 0.05 * (len(u["blocks"]) - 1)
+        # 块间 0.06 对齐 build 推进口径（y += h + 0.06），消除累积差（p25 越底 0.05 教训）
+        return sum(est_block_h(BLOCKS[i], font, tfont) for i in u["blocks"]) + 0.06 * (len(u["blocks"]) - 1)
     return est_block_h(BLOCKS[u["block"]], font, tfont)
 
 def fit_scale(unit_list, min_sc=0.0):
@@ -260,7 +303,7 @@ def fit_scale(unit_list, min_sc=0.0):
         if sc < min_sc:
             continue
         font = BODY_FONT * sc
-        tfont = TABLE_FONT * sc
+        tfont = TABLE_FONT   # 表格字号固定，不随页档缩放（用户 2026-12-05）
         total = sum(unit_h(u, font, tfont) for u in unit_list) + GAP * (len(unit_list) - 1)
         if total <= CONTENT_H:
             return sc
@@ -270,7 +313,7 @@ GROUP_GAP = 0.42   # 同页不同题/组之间的空行间距
 
 def units_fill(units, sc):
     font = BODY_FONT * sc
-    tfont = TABLE_FONT * sc
+    tfont = TABLE_FONT   # 表格字号固定，不随页档缩放
     return sum(unit_h(u, font, tfont) for u in units) + GAP * (len(units) - 1)
 
 def groups_fill(gs, sc):
@@ -441,7 +484,7 @@ def split_table_rows(u):
     header = tbl["rows"][0]
     rows = tbl["rows"][1:]
     n = len(rows)
-    total = est_table_h({"rows": [header] + rows}, TABLE_FONT * MIN_SC)
+    total = est_table_h({"rows": [header] + rows}, TABLE_FONT)
     n_parts = max(1, math.ceil(total / (CONTENT_H - 0.25)))
     per = math.ceil(n / n_parts)
     parts = []
@@ -450,11 +493,134 @@ def split_table_rows(u):
         pr = [header] + rows[k:k + per]
         parts.append({"kind": "tablepart", "block": u["block"], "rows": pr,
                       "gtitle": u.get("gtitle"),
-                      "widths": table_col_widths({"rows": pr}, TABLE_FONT * MIN_SC)})
+                      "widths": table_col_widths({"rows": pr}, TABLE_FONT)})
         k += per
     return parts
 
 # ---------- 组内拆块（仅当组超一整页） ----------
+def PL_group_fill_top(units):
+    """整组以单页放置时的最高可行档（判定容量 CONTENT_H+TIGHT_EXTRA=0.30in 段距压缩预算（spcAft 6→2pt，页内 5~8 段省 0.28~0.45；0.52 会越底 p7-p70 教训））。
+    返回 (fill, sc) 或 None。"""
+    # 2026-12-04 深夜：tight 机制禁用——两段式语义与 repack 外层旧容差多次互相矛盾
+    # （p15 判定 0.86 tight 但推进 7.18、p69 推进 7.58），物理正确优先。
+    # 各组字号由常规严格容量决定：单页可行取单页，否则拆页/降档。
+    return None
+
+def est_merged_h(blocks, font):
+    """merged_box 合框页真实口径高度：Σ行数×行高(1.72×font) + 段间 spcAft(0.083)×(段数-1) + 框 padding 0.06。
+    与独立框模式（每块 +0.11 段尾）不同：合框后段间距由 PowerPoint 原生 spcAft 统一，
+    块间无框 GAP、无逐块段尾叠加——虚高的独立框口径曾让第一部分 3 页各留 1~1.4in 底部空白
+    （用户 2026-12-05："下方空这么多留着喝西北风"）。plan 判定与 build 框高必须同用本函数。"""
+    total_lines = 0
+    n = 0
+    line_w = (CONTENT_W - 0.85) * 72
+    for b in blocks:
+        wpt = 0.0
+        for r in b.get("runs", []):
+            if "t" in r:
+                t = r["t"].replace("\t", "  ")
+                wpt += sum(1.0 if ord(c) > 0x2E80 else 0.60 for c in t) * font
+            elif "math" in r:
+                wpt += (len("".join(M_T.findall(r["math"]))) * 0.80 + 2.4) * font
+        if wpt == 0:
+            continue
+        total_lines += max(1, math.ceil(wpt / line_w))
+        n += 1
+    if n == 0:
+        return 0.3
+    # 行高口径：面板/LO 渲染实测 0.333in/行（16pt×1.5）；独立框口径 1.72 是
+    # PowerPoint 真机行高——合框页无下邻元素，框高按预览口径、真机文字实际高
+    # 9.97×(27.5/24)/2=5.72in/页 ≤ 可用 5.86 ✓ 双端核算安全（用户 2026-12-05 "3 合 2"）
+    return total_lines * 1.50 * font / 72 + 0.083 * (n - 1) + 0.06
+
+def repack_uniform(gl):
+    """同组页统一字号档 + 贪心重排（用户 2026-12-04 两点反馈的实现）：
+    ① 同一板块的页字号必须一致（原第一部分三页三档 0.94/0.86/1.0 被点名）；
+    ② 分页太保守——同组拆开的页对（如 2.3/2.4 题干页+答案续页）在不改变字号
+       的前提下能合并的一律合并（点名页对 est 6.45/6.28，CALIB 0.85 后 ≤CONTENT_H）。
+    算法：组内全部单元以统一档 sc（从 SCALES 高到低）贪心装箱（每页 units_fill ≤
+    CONTENT_H×REPACK_SLACK），取"页数最少、同页数取档最大"方案；仅当页数 ≤ 原页数时
+    采用，否则保持原分页（单元自身超页的组如压轴(4) 拆流保持原形态）。
+    REPACK_SLACK=1.04：点名页对 2.3 fill(1.0)=5.659 仅超容量 0.059（≈4pt est 余量），
+    用户确认真机一页可容；est 高估（表格 rf/分式撑行）下真实高度 ≈4.9~5.3，底边 7.0 安全。"""
+    if not gl:
+        return gl
+    cap = CONTENT_H   # 严格口径（2026-12-04：×1.04 放宽曾放行 fill 5.944 的组 → build 推进 7.08 越底）
+    if any(len(gg.get("groups", [])) != 1 for gg in gl):
+        return gl
+    units = [u for gg in gl for u in gg["groups"][0]["units"]]
+    g0 = gl[0]
+    gt = g0["groups"][0].get("gtitle") or g0["title"]
+    n0 = len(gl)
+    # 用户 2026-12-04："不改变字号、能合尽合"。整组以原最高档单页、仅靠页级段距
+    # 压缩（tight，spcAft 6→2pt，预算 TIGHT_EXTRA=0.52in）即可容纳时，优先于多页方案。
+    fill_top = PL_group_fill_top(units)
+    if fill_top is not None and fill_top[0] <= CONTENT_H + 0.30:
+        return [{"type": "content", "title": g0["title"], "h1": g0["h1"],
+                 "groups": [{"units": units, "gtitle": gt}],
+                 "scale": fill_top[1], "cont": 0, "tight": True, "_uniform": True}]
+    best = None  # (页数, sc, pages)
+    # 纯板块列表组（无 stem/表格/图，如第一部分/第六部分）：档位优先——1.0 档先行、
+    # 页数由内容决定（用户 2026-12-05："第一部分字号明显小于其他页，需要字号统一"，
+    # "页数最少"策略曾一路降档到 0.82）。其余组维持"页数最少、同页数保最大档"。
+    kinds = {u.get("kind") for u in units}
+    # 合框仅限纯文字组：组内任一块含 img run（拆流后的图块等）则禁用——
+    # est_merged 不计图高且 build 合框会丢图（5.2(4) 图片丢失/rId 连锁错位教训）
+    blk_list = [BLOCKS[bi] for u in units
+                for bi in (u.get("blocks") or ([u["block"]] if u.get("block") is not None else []))]
+    has_img = any("img" in r for b in blk_list for r in b.get("runs", []))
+    block_only = kinds <= {"block"} and not has_img
+    if block_only:
+        # 合框页：按 est_merged_h 真实口径贪心分页（1.0 档，页数由内容定）。
+        # LO 实测三页正文总高 9.97in → 2 页每页 4.98in ≤ 可用 5.86（用户 2026-12-05："3 合 2"）
+        pages, cur_u, cur_b = [], [], []
+        for u in units:
+            trial = cur_b + [BLOCKS[u["block"]]]
+            if est_merged_h(trial, font=BODY_FONT) <= CONTENT_H or not cur_b:
+                cur_u.append(u)
+                cur_b = trial
+            else:
+                pages.append(cur_u)
+                cur_u = [u]
+                cur_b = [BLOCKS[u["block"]]]
+        if cur_u:
+            pages.append(cur_u)
+        best = (len(pages), 1.0, pages)
+    else:
+      # 档位优先（用户 2026-12-05："每一页文字大小都要一致"）：1.0 档先行，
+      # 成功即采纳（不跨档比页数）；仅当 1.0 档下有单元自身超页（含图大题干等）
+      # 才降档兜底——降档只因物理超页，绝不因"省页数"
+      for sc in SCALES:
+        pages, buf, ok = [], [], True
+        for u in units:
+            cand = buf + [u]
+            if units_fill(cand, sc) <= cap:
+                buf = cand
+                continue
+            if not buf:  # 单元自身超该档（含图 stem/大表块）
+                ok = False
+                break
+            pages.append(buf)
+            buf = [u]
+            if units_fill(buf, sc) > cap:
+                ok = False
+                break
+        if not ok:
+            continue
+        if buf:
+            pages.append(buf)
+        best = (len(pages), sc, pages)
+        if sc == 1.0:
+            break  # 1.0 档可行即定档（字号统一优先，页数由内容决定）
+    if best is None:
+        return gl
+    n_pages, sc, pages = best
+    mb = block_only   # 与贪心分支判定同口径（含 has_img 排除）：5.2(4) 拆流页含图曾被误标 merged 致 build 丢图（2026-12-05）
+    return [{"type": "content", "title": g0["title"], "h1": g0["h1"],
+             "groups": [{"units": pg, "gtitle": gt}],
+             "scale": sc, "cont": 0, "_uniform": True, "merged_box": mb}
+            for pg in pages]
+
 def chunk_group(g, pre_groups=None):
     units = []
     if pre_groups:
@@ -463,8 +629,19 @@ def chunk_group(g, pre_groups=None):
     units.extend(g["units"])
     chunks = None
     stems = [i for i, u in enumerate(units) if u["kind"] == "stem"]
-    if stems:
+    # stem 单元自身在所有档位都超页（如含图大题干）：跳过 stems 分支走通用装箱拆流，
+    # 拆流页以 1.0 档贪心装（字号统一）；否则 stem 页会被整页降档（p57/p58 0.82 教训）
+    # stem 页自身可行性按 1.0 档判定（0.86 档可行但 1.0 超页的 stem 页会被
+    # emit 层降档 → 字号不统一，p57/p58 0.82 教训）：1.0 超页走通用装箱拆流
+    stem_fits = (not stems) or fit_scale([units[stems[-1]]], 1.0) is not None
+    if stems and stem_fits:
         k = stems[-1] + 1
+        # UG 硬规则（题干页保留到图注为止，2026-12-04 行距 130% 后组超页拆分暴露）：
+        # 紧随题干单元的图/双图并排/题图对单元划归第一块，
+        # 防止"题干页无图、图甩到答案页"的同题分离
+        _IMG_KINDS = ("image", "imgpair", "figure_entry")
+        while k < len(units) and units[k]["kind"] in _IMG_KINDS:
+            k += 1
         if 0 < k < len(units):
             a, bch = units[:k], units[k:]
             if fit_scale(a, MIN_SC) is not None and fit_scale(bch, MIN_SC) is not None:
@@ -474,15 +651,17 @@ def chunk_group(g, pre_groups=None):
         buf = []
         for u in units:
             cand = buf + [u]
-            if fit_scale(cand, MIN_SC) is not None:
+            # 判定统一 1.0 档口径（用户 2026-12-05"每一页文字大小都要一致"）：
+            # 0.86 档可容但 1.0 超页的 stem 页曾逃过拆流后被 emit 层降档 0.82
+            if fit_scale(cand, 1.0) is not None:
                 buf = cand
                 continue
             # 题干单元本身超过任何档位 → 按块（图/图注/原题/各小问）拆流入
-            if u["kind"] == "stem" and fit_scale([u], 0.0) is None and len(u["blocks"]) > 1:
+            if u["kind"] == "stem":
                 for bi in u["blocks"]:
                     bu = {"kind": "block", "block": bi, "gtitle": u.get("gtitle")}
                     cand = buf + [bu]
-                    if fit_scale(cand, MIN_SC) is not None:
+                    if fit_scale(cand, 1.0) is not None:
                         buf = cand
                     else:
                         if buf:
@@ -490,11 +669,11 @@ def chunk_group(g, pre_groups=None):
                             buf = []
                         buf = [bu]
                 continue
-            if u["kind"] == "table" and fit_scale([u], MIN_SC) is None:
+            if u["kind"] == "table":
                 for part in split_table_rows(u):
                     part["gtitle"] = u.get("gtitle")
                     cand = buf + [part]
-                    if fit_scale(cand, MIN_SC) is not None:
+                    if fit_scale(cand, 1.0) is not None:
                         buf = cand
                     else:
                         if buf:
@@ -515,6 +694,9 @@ def chunk_group(g, pre_groups=None):
     group_absorb(gl)
     group_rebalance(gl)
     tail_balance(gl)
+    # 用户 2026-12-04：组内页统一字号档 + 贪心重排（同组拆页能合尽合、不改变字号）；
+    # 置于组内所有重排之后，防 rebalance/tail 破坏统一档
+    gl = repack_uniform(gl)
     # 用户指定：组尾两页合并（MANUAL_MERGE_TAIL），失败则保持拆分并告警
     if g["title"] in MANUAL_MERGE_TAIL and len(gl) >= 2:
         mn = MANUAL_MERGE_TAIL[g["title"]]
@@ -597,19 +779,20 @@ def group_absorb(gl):
             continue
         u = nxt["groups"][0]
         trial = curp["groups"] + [u]
-        sc = fit_scale([x for gg in trial for x in gg["units"]], MIN_SC)
+        # 吸收判定 1.0 口径（用户 2026-12-05"每一页文字大小都要一致"）：
+        # MIN_SC 判定曾把 0.86 可容的超载合并页直接降档（p33/p35 教训）
+        sc = fit_scale([x for gg in trial for x in gg["units"]], 1.0)
         if sc is None:
             i += 1
             continue
         curp["groups"] = trial
-        curp["scale"] = sc
+        curp["scale"] = 1.0
         nxt["groups"] = nxt["groups"][1:]
         if not nxt["groups"]:
             del gl[i + 1]
             continue
-        ns = fit_scale([x for gg in nxt["groups"] for x in gg["units"]], MIN_SC)
-        if ns is not None:
-            nxt["scale"] = ns
+        ns = fit_scale([x for gg in nxt["groups"] for x in gg["units"]], 1.0)
+        nxt["scale"] = ns if ns is not None else 1.0
 
 def page_fit(gs, min_sc):
     sc = fit_scale([u for gg in gs for u in gg["units"]], min_sc)
@@ -667,7 +850,10 @@ def flush_cur():
 
 for g in groups:
     if cur and g["h1"] == cur_h1_run:
-        if page_fit(cur + [g], MIN_PACK) is not None:
+        # 追加判定 1.0 档先行：追加后 fill(1.0) 超容量则不追加（g 自行走 chunk 拆页），
+        # 防止追加页被 emit 层降档（p9/p24/p28 0.94 残留教训）
+        if fit_scale([u for gg in cur for u in gg["units"]] +
+                     [u for u in g["units"]], 1.0) is not None:
             cur.append(g)
             continue
     flush_cur()
@@ -689,7 +875,15 @@ for g in groups:
         pre = held
         held = None
         held_h1 = None
-    if page_fit([g], MIN_SC) is not None:
+    # 单组页放置（用户 2026-12-04"不改变字号、能合尽合"）：
+    # ① fill(1.0)≤容量 → 1.0 档单页（原路径）；② fill(最高档)∈(容量, 容量+0.52] →
+    # tight 单页（页级段距压缩 spcAft 6→1pt 换取更高档，保字号优先于降档）；
+    # ③ 其余 → 降档单页（原 fit_scale 行为）或超大组拆块。
+    # 单组页：1.0 档可行 → 1.0 单页（用户 2026-12-05"每一页文字大小都要一致"）；
+    # fill(1.0) 超容量 → chunk_group 以 1.0 档拆页（不再降档单页——p9/p23/p28/p48/
+    # p57/p63/p66 的 0.94~0.82 残留均源于此）
+    fit1 = fit_scale(list(g["units"]), 1.0)
+    if fit1 is not None:
         cur = [g]
         cur_h1_run = g["h1"]
         continue
@@ -697,7 +891,13 @@ for g in groups:
     pre = None
     for i, cpg in enumerate(chs):
         cpg["cont"] = i
-        cpg["scale"] = fit_scale([u for gg in cpg["groups"] for u in gg["units"]], 0.0) or 0.82
+        # 用户 2026-12-04"字号大大小小"根因：此处逐页独立 fit_scale 会让同组各页
+        # 档位随单元数漂移（第一部分三页三档）。repack_uniform 已按整组统一档的页
+        # （含 tight 单页）保留其档位；仅 repack 未生效的页才按页独立 fit。
+        if cpg.get("_uniform"):
+            cpg["scale"] = cpg["scale"]
+        else:
+            cpg["scale"] = fit_scale([u for gg in cpg["groups"] for u in gg["units"]], 0.0) or 0.82
         if i == 0 and held is not None and g["h1"] == held_h1:
             trial = held + cpg["groups"]
             sc = fit_scale([u for gg in trial for u in gg["units"]], 0.0)
@@ -764,7 +964,24 @@ post_balance(pages)
 #   {"anchor_block": 137, "action": "merge_next", "scale": 0.78}          # 题干页并答案页
 #   {"anchor_block": 229, "action": "pull_text"}                          # ②文字上移、图留原页
 #   {"anchor_block": 243, "action": "new_page", "absorb_any": True, "scale": 0.82}
+# 用户 2026-12-05 点名合并（LO bbox 实测裁决：三对合并底 6.56~6.57in ≤7.0 ✓；
+# p7+8/p15+16/p19+20/p21+22 实测 7.24~8.04in 物理放不下——表格 5 行全分式，真机
+# 行高被撑行钉死 0.49in/行，紧凑压无可压——如实未合）。compact=页级紧凑段距
+# （spcAft 6→2pt、块间 0.06→0.03、GAP 0.12→0.06、组间 0.42→0.24），字号 1.0 不变。
 MANUAL_PAGES = []   # 按项目填写；空 = 纯自动分页
+# 可用 action（六年级 2026-12-04/05 会话沉淀，详见 references/error-archive.md EA-55~76）：
+#   merge_next          相邻同 h1 两页合并；{"anchor_block": X, "action": "merge_next", "scale": 1.0, "compact": true}
+#                       物理安全守卫：合并后 est fill >7.45 自动 skip（真实底将超页高 7.5 裁切）；
+#                       force: true 跳过守卫（用户明确点名+est 对表格页虚高可达 0.9in 时），**必须渲染 bbox 实测把关**
+#                       compact=页级紧凑段距（spcAft 1pt、块间 0.02、GAP 0.04、组间 0.20、footer 下移 7.28），字号不变
+#   move_blocks_to_prev 把下一页指定块单元（图+图注）上提到锚点页尾——UG 图题同页修复
+#                       {"anchor_block": X, "action": "move_blocks_to_prev", "blocks": [a, b]}
+#   move_block_next     孤小标题单元下移到下一页首与内容同页（小标题必须跟内容）
+#   tag_page            对锚点页打页级标记：{"anchor_block": X, "action": "tag_page", "merged_box": true}
+#                       人工调页改动页内块构成后，段间距均匀诉求用整页合框兜底（EA-60）
+#   pull_prev / pull_text / new_page（含 absorb_pages/img_cap，见 EA-49/50/54）
+# 配置模板（六年级终态 20 条）：锚点块号 + merge_next×14 + move_blocks_to_prev×2 + move_block_next + tag_page，
+# 其中 4 条 force（2.3/2.5/2.7/2.10 题干+表格对，est 7.5~8.3 渲染实测底 7.47 全过）
 
 def _page_units(pg):
     return [u for gg in pg["groups"] for u in gg["units"]]
@@ -826,17 +1043,25 @@ def manual_overrides(slides):
                 print("manual override: merge_next block %s precondition failed, skip" % ov["anchor_block"])
                 continue
             ua, ub = _page_units(slides[idx]), _page_units(slides[idx + 1])
-            import os as _os
-            if _os.environ.get("PLAN_DEBUG"):
-                bl = lambda us: sorted(b for u in us for b in _unit_blocks(u) if b)
-                print("  [dbg] merge anchor %s: idx=%d L=%s R=%s" % (
-                    ov["anchor_block"], idx, bl(ua), bl(ub)))
+            # 合并页物理安全守卫（2026-12-05）：est fill ≤7.45 放行（用户第八轮
+            # "阈值加 1.04in"授权带，实测真实底 ≤7.47 页内）；超 7.45 真实底将超
+            # 页面物理高 7.5 造成内容裁切（p27 7.68 教训）才跳过该对。
+            # force=True（用户明确点名"肯定可以合并"）跳过 est 守卫——est 对表格页
+            # 虚高可达 0.9in（行高系数保守），**合并后必须渲染 bbox 实测底边把关**
+            _f1 = units_fill(ua + ub, 1.0)
+            if _f1 > 7.45 and not ov.get("force"):
+                print("manual override: merge block %s skipped (est %.2f 超 7.45 物理安全线)" % (ov["anchor_block"], _f1))
+                continue
+            if _f1 > 7.45:
+                print("manual override: merge block %s force (est %.2f 超守卫线, 渲染实测把关)" % (ov["anchor_block"], _f1))
             sc = _fit_or(ua + ub, ov.get("scale"))
             if fit_scale(ua + ub, MIN_SC) is None and not ov.get("scale"):
                 print("manual override: estimator rejects merge, force %.2f (render verifies)" % sc)
             slides[idx]["groups"] = slides[idx]["groups"] + slides[idx + 1]["groups"]
             slides[idx]["scale"] = sc
             slides[idx]["cont"] = 0
+            if ov.get("compact"):
+                slides[idx]["compact"] = True
             retitle(slides[idx])
             del slides[idx + 1]
             print("manual override: merged p%d + p%d -> scale %.2f" % (idx, idx + 1, sc))
@@ -854,13 +1079,62 @@ def manual_overrides(slides):
             _append_units(prev, moved)
             prev["scale"] = sc_a
             retitle(prev)
+        elif act == "move_blocks_to_prev":
+            # 用户 2026-12-05 UG 修复：把下一页的指定块单元（图+图注）上提到锚点页尾——
+            # "一道题目能图片放在一页则图片和题目需要放在一页"；块号精确匹配整单元
+            blocks = set(ov.get("blocks", []))
+            if idx + 1 >= len(slides) or slides[idx + 1]["type"] != "content":
+                print("manual override: move_blocks_to_prev %s precondition failed, skip" % ov["anchor_block"])
+                continue
+            nxt = slides[idx + 1]
+            moved = []
+            for g in nxt["groups"]:
+                keep = []
+                for u in g["units"]:
+                    bl = u.get("blocks") or ([u["block"]] if u.get("block") is not None else [])
+                    if bl and set(bl) <= blocks:
+                        moved.append(u)
+                    else:
+                        keep.append(u)
+                g["units"] = keep
+            nxt["groups"] = [g for g in nxt["groups"] if g["units"]]
+            if not moved:
+                print("manual override: move_blocks_to_prev %s no matching units, skip" % ov["anchor_block"])
+                continue
+            _append_units(slides[idx], moved)
+            retitle(slides[idx])
+            retitle(nxt)
+            print("manual override: moved blocks %s from p%d to p%d (图题同页)" % (
+                sorted(blocks), idx + 2, idx + 1))
+        elif act == "move_block_next":
+            # 用户 2026-12-05 孤小标题修复："（4）尺规作线段与角平分线"等小标题
+            # 需跟内容，跟不下退到下一页——锚点块单元整体下移到下一页首
+            if idx + 1 >= len(slides) or slides[idx + 1]["type"] != "content":
+                print("manual override: move_block_next %s precondition failed, skip" % ov["anchor_block"])
+                continue
+            src = slides[idx]["groups"][gi]
+            u = src["units"].pop(ui)
+            if not src["units"]:
+                del slides[idx]["groups"][gi]
             if not slides[idx]["groups"]:
-                del slides[idx]
-            else:
-                _rescale(slides[idx])
-                retitle(slides[idx])
-            print("manual override: pulled block %s from p%d to p%d (scale %.2f)"
-                  % (ov["anchor_block"], idx + 1, idx, sc_a))
+                # 锚点页变空（不该发生，防御）
+                print("manual override: move_block_next %s left empty page, revert" % ov["anchor_block"])
+                slides[idx]["groups"] = [{"units": [u], "gtitle": u.get("gtitle")}]
+                continue
+            nxt = slides[idx + 1]
+            nxt["groups"].insert(0, {"units": [u], "gtitle": u.get("gtitle")})
+            retitle(slides[idx])
+            retitle(nxt)
+            print("manual override: moved block %s from p%d to p%d (孤标题下移)" % (
+                ov["anchor_block"], idx + 1, idx + 2))
+        elif act == "tag_page":
+            # 用户 2026-12-05："两两之间间距要一样"——孤标题下移后的页段间距不均
+            # （独立框行数残差），整页合框由 PowerPoint 原生段后距统一（同第一部分方案）
+            for k in ("merged_box", "compact"):
+                if ov.get(k):
+                    slides[idx][k] = True
+            print("manual override: tagged p%d with %s" % (
+                idx + 1, {k: ov[k] for k in ("merged_box", "compact") if ov.get(k)}))
         elif act == "pull_text":
             if idx == 0 or slides[idx - 1]["type"] != "content":
                 print("manual override: pull_text block %s precondition failed, skip" % ov["anchor_block"])
@@ -932,15 +1206,21 @@ def manual_overrides(slides):
             print("manual override: unknown action %r, skip" % act)
     return slides
 
+pages = [pg for pg in pages if pg.get("groups")]  # 剔除空页必须在 manual_overrides 之前：
+# 空页剔除会使后续页 idx 前移，manual 锚点定位与 compact 标记将错位丢失（2026-12-05 教训）
 manual_overrides(pages)
-pages = [pg for pg in pages if pg.get("groups")]  # 防御：剔除再平衡产生的空页
 
 final_slides = [{"type": "cover", "title": para_text(BLOCKS[0]), "blocks": [0, 1, 2]}]
 for pg in pages:
     flat = [u for gg in pg["groups"] for u in gg["units"]]
-    final_slides.append({"type": "content", "title": pg["title"], "h1": pg["h1"],
-                         "scale": pg.get("scale", 1.0), "cont": pg.get("cont", 0),
-                         "units": flat, "groups": pg["groups"]})
+    fs = {"type": "content", "title": pg["title"], "h1": pg["h1"],
+          "scale": pg.get("scale", 1.0), "cont": pg.get("cont", 0),
+          "tight": pg.get("tight", False), "compact": pg.get("compact", False),
+          "units": flat, "groups": pg["groups"]}
+    # merged_box：repack 对纯 block 组输出整页合框（段间距由 PowerPoint 原生 spcAft
+    # 统一控制，消除独立框模式行数残差导致的段间距不均）；第一部分板块页恒合框
+    fs["merged_box"] = bool(pg.get("merged_box"))   # 合框页来源：repack 纯文字组自动合框 + manual tag_page 指定
+    final_slides.append(fs)
 
 # 统计
 n_content = sum(1 for s in final_slides if s["type"] == "content")

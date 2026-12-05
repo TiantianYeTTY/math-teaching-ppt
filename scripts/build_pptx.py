@@ -44,6 +44,11 @@ C_ALT = "F7F9FC"
 
 FONT = os.environ.get("PPT_FONT", "微软雅黑")
 
+# 公式字号 = 所在段落字号 × MATH_SCALE（用户 2026-12-04 定：Cambria Math 字母 x-height
+# 低于微软雅黑汉字 em 面积，正文 16pt 配公式 18pt 观感一致；表格 12pt 配 13.5pt 同步缩小，
+# 修复"表格公式按默认 18pt 渲染显大"问题）
+MATH_SCALE = 1.125
+
 NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
@@ -92,32 +97,40 @@ def is_label_run(b, ri, r):
 
 # ---------- OMML 处理 ----------
 def math_element(xml_str, color, pt):
-    """解析 docx OMML 片段 → 设置字号/颜色 → 返回元素（m:oMath 或 m:oMathPara）"""
+    """解析 docx OMML 片段 → PowerPoint 原生形态 → 返回元素（m:oMath 或 m:oMathPara）。
+
+    关键（用户 2026-12-04 反馈"公式 18 号"根因）：PowerPoint 渲染 a14:m 内 OMML 时，
+    m:r 的字号/颜色只认 DrawingML 的 a:rPr（sz 单位=百分之一 pt）；Word 形态的
+    w:rPr/w:sz（单位=半点）会被忽略，公式一律按 PowerPoint 默认 18pt 渲染。
+    因此这里把每个 m:r / m:ctrlPr 内的 w:rPr 替换为 a:rPr，字号=段落字号×MATH_SCALE，
+    颜色与所在段落一致。m:rPr（正体标记等数学属性）保留在最前。"""
     frag = xml_str.encode("utf-8") if isinstance(xml_str, str) else xml_str
     el = etree.fromstring(frag)
-    half = str(int(round(pt * 2)))
-    ns_w = NS["w"]
-    for tag in ("sz", "szCs"):
-        for e in el.iter("{%s}%s" % (ns_w, tag)):
-            e.set("{%s}val" % ns_w, half)
-    for e in el.iter("{%s}color" % ns_w):
-        e.set("{%s}val" % ns_w, color)
-    # 为每个 m:r 补 w:rPr（字号+颜色），m:ctrlPr 内的 w:rPr 补色
-    for mr in el.iter("{%s}r" % NS["m"]):
-        rpr = mr.find("{%s}rPr" % ns_w)
-        if rpr is None:
-            rpr = etree.SubElement(mr, "{%s}rPr" % ns_w)
-            m_rpr = mr.find("{%s}rPr" % NS["m"])
-            mr.remove(rpr)
-            if m_rpr is not None:
-                m_rpr.addnext(rpr)
-            else:
-                mr.insert(0, rpr)
-        for tag, val in (("sz", half), ("szCs", half), ("color", color)):
-            e = rpr.find("{%s}%s" % (ns_w, tag))
-            if e is None:
-                e = etree.SubElement(rpr, "{%s}%s" % (ns_w, tag))
-            e.set("{%s}val" % ns_w, val)
+    asz = str(int(round(pt * MATH_SCALE)) * 100)
+
+    def make_arpr():
+        arpr = etree.Element(qn("a:rPr"))
+        arpr.set("lang", "zh-CN")
+        arpr.set("sz", asz)
+        fill = etree.SubElement(arpr, qn("a:solidFill"))
+        clr = etree.SubElement(fill, qn("a:srgbClr"))
+        clr.set("val", color)
+        return arpr
+
+    for mr in list(el.iter("{%s}r" % NS["m"])):
+        for wrpr in mr.findall("{%s}rPr" % NS["w"]):
+            mr.remove(wrpr)
+        arpr = make_arpr()
+        m_rpr = mr.find("{%s}rPr" % NS["m"])
+        if m_rpr is not None:
+            m_rpr.addnext(arpr)
+        else:
+            mr.insert(0, arpr)
+    # m:ctrlPr（分式线/根号等控制符属性）内 w:rPr 同步替换为 a:rPr
+    for ctrl in el.iter("{%s}ctrlPr" % NS["m"]):
+        for wrpr in ctrl.findall("{%s}rPr" % NS["w"]):
+            ctrl.remove(wrpr)
+        ctrl.append(make_arpr())
     return el
 
 def linearize_math(om):
@@ -241,7 +254,7 @@ def append_run_xml(p_el, runs, pt, color_default, bold_default=False,
         t = r.get("t", "")
         if not t:
             continue
-        t = t.replace("\t", "    ")
+        t = t.replace("\t", "  ")   # 与 est 计宽同口径（2 空格）
         color = color_default
         bold = bold_default or bool(r.get("b"))
         r_el = etree.SubElement(p_el, qn("a:r"))
@@ -260,7 +273,11 @@ def append_run_xml(p_el, runs, pt, color_default, bold_default=False,
         t_el = etree.SubElement(r_el, qn("a:t"))
         t_el.text = t
 
-def set_ppr(p_el, pt, algn=None, bullet=False, spc_aft=3):
+CUR_SPC_AFT = 6   # 页级段后距 pt（tight 页=2pt：单页合并的段距压缩预算，用户 2026-12-04）
+
+def set_ppr(p_el, pt, algn=None, bullet=False, spc_aft=None):
+    if spc_aft is None:
+        spc_aft = CUR_SPC_AFT
     ppr = p_el.find(qn("a:pPr"))
     if ppr is None:
         ppr = etree.Element(qn("a:pPr"))
@@ -271,9 +288,10 @@ def set_ppr(p_el, pt, algn=None, bullet=False, spc_aft=3):
         ppr.set("marL", "342900")
         ppr.set("indent", "-342900")
     # 子元素顺序（schema）：lnSpc, spcBef, spcAft, buFont, buChar
+    # 行距 130%（用户 2026-12-04：115% 行距太挤、观感差，加大到 130%）
     ln = etree.Element(qn("a:lnSpc"))
     pct = etree.SubElement(ln, qn("a:spcPct"))
-    pct.set("val", "115000")
+    pct.set("val", "130000")
     ppr.append(ln)
     spc = etree.Element(qn("a:spcAft"))
     pts = etree.SubElement(spc, qn("a:spcPts"))
@@ -432,6 +450,10 @@ def fill_cell(cell, paras, pt, bold_force=None, align=None):
         runs = [r for r in b.get("runs", [])]
         p_el = etree.SubElement(txBody, qn("a:p"))
         ppr = etree.Element(qn("a:pPr"))
+        # 表格内段落行距与全片一致 130%（此前无 lnSpc=默认单倍，表内文字拥挤）
+        ln = etree.SubElement(ppr, qn("a:lnSpc"))
+        pct = etree.SubElement(ln, qn("a:spcPct"))
+        pct.set("val", "130000")
         if align:
             ppr.set("algn", align)
         p_el.insert(0, ppr)
@@ -466,18 +488,27 @@ def build_table(slide, tbl_block, top, font_pt, widths=None, rows_subset=None):
     # 列宽
     for ci, wd in enumerate(widths):
         table.columns[ci].width = Emu(int(wd * EMU_IN))
-    # 行高（最小值）
+    # 行高（最小值）；按行内公式类型分层（用户 2026-12-04 行距 130% + 公式 13.5pt：
+    # 纯文字 1.60 / 线性公式 1.95 / 分式根号撑行 2.20，均以表格字号为基准的行高倍数）
     for ri, row in enumerate(tbl["rows"]):
         lines = 1
+        row_math = row_tall = False
         for ci, c in enumerate(row["cells"]):
             t = "".join(r.get("t", "") for p in c["paras"] for r in p.get("runs", []) if "t" in r)
             ml = sum(len("".join(M_T.findall(r["math"]))) * 0.62 + 1.8
                      for p in c["paras"] for r in p.get("runs", []) if "math" in r)
+            for p in c["paras"]:
+                for r in p.get("runs", []):
+                    if "math" in r:
+                        row_math = True
+                        if PL.HAS_TALL.search(r["math"]):
+                            row_tall = True
             wlen = sum(1.0 if ord(ch) > 0x2E80 else 0.56 for ch in t) + ml
             if wlen:
                 cpl = max(4.0, (widths[ci] - 0.12) * 72 / (font_pt * 1.04))
                 lines = max(lines, -(-int(wlen * 100) // int(cpl * 100)))
-        table.rows[ri].height = Emu(int((lines * font_pt * 1.30 / 72 + 0.09) * EMU_IN))
+        rf = 2.20 if row_tall else (1.95 if row_math else 1.60)
+        table.rows[ri].height = Emu(int((lines * font_pt * rf / 72 + 0.09) * EMU_IN))
     header = rows_subset is not None
     for ri, row in enumerate(tbl["rows"]):
         for ci, c in enumerate(row["cells"]):
@@ -560,8 +591,9 @@ def add_timing(slide, beats):
     slide._element.append(frag)
 
 # ---------- 页面构建 ----------
-def add_footer(slide, page_no, total):
-    tb = add_textbox(slide, Inches(9.53), Inches(7.06), Inches(3.3), Inches(0.32))
+def add_footer(slide, page_no, total, y=7.06):
+    # compact 页 footer 下移避让合并内容（页面物理底 7.5 内）
+    tb = add_textbox(slide, Inches(9.53), Inches(y), Inches(3.3), Inches(0.32))
     txBody = tb.text_frame._txBody
     p_el = etree.SubElement(txBody, qn("a:p"))
     ppr = etree.Element(qn("a:pPr"))
@@ -598,8 +630,9 @@ def add_title(slide, title_text, pt=None):
     ln.line.fill.background()
     ln.shadow.inherit = False
 
-def add_block_shape(slide, b, x, y, w, pt):
-    """普通文本块 → textbox；含图片的块 → (pic) 处理后返回高度"""
+def add_block_shape(slide, b, x, y, w, pt, tpt=None):
+    """普通文本块 → textbox；含图片的块 → (pic) 处理后返回高度。tpt=表格字号（est 表格口径）"""
+    tpt = pt if tpt is None else tpt
     has_img = any("img" in r for r in b.get("runs", []))
     if has_img:
         rid = [r["img"]["rid"] for r in b["runs"] if "img" in r][0]
@@ -609,18 +642,43 @@ def add_block_shape(slide, b, x, y, w, pt):
                                        Emu(int(px)), Emu(int(y)),
                                        Emu(int(w_in * EMU_IN)), Emu(int(h_in * EMU_IN)))
         return pic, h_in
-    h = PL.est_block_h(b, pt, pt)
+    h = PL.est_block_h(b, pt, tpt)
     tb = add_textbox(slide, x, Emu(int(y)), w, Emu(int(max(h, 0.3) * EMU_IN)))
     txBody = tb.text_frame._txBody
     add_paragraph(txBody, b, pt)
     return tb, h
 
 def build_content_slide(slide, s, page_no, total):
+    global CUR_SPC_AFT
+    # tight 页：单页合并 + 段距压缩（plan repack 标记，spcAft 6→2pt，行距 130% 不变）；
+    # 同步 est 段尾口径（PL.CUR_TIGHT），框高随压缩缩小 → y 推进正确 → 不越底
+    PL.CUR_TIGHT = bool(s.get("tight")) or bool(s.get("compact"))
+    CUR_SPC_AFT = 1 if (s.get("tight") or s.get("compact")) else 6
+    # compact 页（manual merge 点名合并）：块间/框间/组间压缩，字号不变（用户 2026-12-05）
+    compact = bool(s.get("compact"))
+    PL.GAP = 0.04 if compact else 0.12
+    PL.GROUP_GAP = 0.20 if compact else 0.42
+    STEM_GAP = 0.02 if compact else 0.06
     sc = s.get("scale", 1.0)
     pt = PL.BODY_FONT * sc
-    tpt = PL.TABLE_FONT * sc
+    tpt = PL.TABLE_FONT   # 表格字号固定 14pt，不随页档缩放（用户 2026-12-05）
     add_title(slide, s["title"])
-    add_footer(slide, page_no, total)
+    add_footer(slide, page_no, total, y=7.28 if s.get("compact") else 7.06)
+    # merged_box 页（第一部分板块页）：整页合框，段间距由 spcAft 原生统一，
+    # 消除独立框模式下行数估算残差导致的段间距不均（用户 2026-12-05 实测 37~102pt 不等）
+    if s.get("merged_box"):
+        blocks_all = [BLOCKS[bi] for g in s["groups"] for u in g["units"]
+                      for bi in (u.get("blocks") or ([u["block"]] if u.get("block") is not None else []))]
+        # 防御：合框页含图块则回退普通路径（图块不可写入段落文本流）
+        if not any("img" in r for b in blocks_all for r in b.get("runs", [])):
+            h_total = PL.est_merged_h(blocks_all, pt)   # 与 plan 判定同口径（真实合框高度）
+            tb = add_textbox(slide, CX, CTOP, Inches(12.33), Emu(int(max(h_total, 1.0) * EMU_IN)))
+            txBody = tb.text_frame._txBody
+            for b in blocks_all:
+                add_paragraph(txBody, b, pt)
+            add_transition(slide)
+            add_timing(slide, [[sid for sid in all_shape_ids(tb)]])
+            return
     y = CTOP
     beats = []
     group_gap = Emu(int(PL.GROUP_GAP * EMU_IN))
@@ -635,10 +693,10 @@ def build_content_slide(slide, s, page_no, total):
             if u["kind"] == "stem":
                 for bi in u["blocks"]:
                     b = BLOCKS[bi]
-                    sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt)
+                    sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt, tpt)
                     shapes.append(sh)
-                    y += int(h * EMU_IN) + int(0.06 * EMU_IN)
-                y -= int(0.06 * EMU_IN)
+                    y += int(h * EMU_IN) + int(STEM_GAP * EMU_IN)
+                y -= int(STEM_GAP * EMU_IN)
             elif u["kind"] == "imgpair":
                 n = len(u["imgs"])
                 slot_w = 12.33 / n
@@ -691,7 +749,7 @@ def build_content_slide(slide, s, page_no, total):
             elif u["kind"] == "figure_entry":
                 # 用户指定"一页一题一图"：描述块（题在前）+ 图 + 图注 同页同拍
                 b = BLOCKS[u["text_unit"]["block"]]
-                sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt)
+                sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt, tpt)
                 shapes.append(sh)
                 y += int(h * EMU_IN) + int(0.06 * EMU_IN)
                 rid = u["image_unit"]["img_rid"]
@@ -724,7 +782,7 @@ def build_content_slide(slide, s, page_no, total):
                 y += int(PL.est_table_h({"rows": u["rows"]}, tpt, u.get("widths")) * EMU_IN)
             else:
                 b = BLOCKS[u["block"]]
-                sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt)
+                sh, h = add_block_shape(slide, b, CX, y, Inches(12.33), pt, tpt)
                 shapes.append(sh)
                 y += int(h * EMU_IN)
             beats.append([sid for sh in shapes for sid in all_shape_ids(sh)])
@@ -733,6 +791,8 @@ def build_content_slide(slide, s, page_no, total):
     add_timing(slide, beats)
 
 def build_cover(slide, s, page_no, total):
+    global CUR_SPC_AFT
+    CUR_SPC_AFT = 6
     add_footer(slide, page_no, total)
     blocks = s["blocks"]
     tb = add_textbox(slide, Inches(0.9), Inches(2.42), Inches(11.53), Inches(1.5))

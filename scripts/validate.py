@@ -42,7 +42,7 @@ COLORS_OK = {"1A237E", "1A2230", "3E6FC9", "D9534F", "8A93A6", "5A6472",
 def para_text_of_block(b):
     if b["kind"] != "para":
         return None
-    return "".join(r.get("t", "").replace("\t", "    ")
+    return "".join(r.get("t", "").replace("\t", "  ")
                    for r in b["runs"] if "t" in r).strip()
 
 def expected_content_texts(s):
@@ -171,8 +171,9 @@ for i, name in enumerate(slide_names):
         else:
             beats = timing.findall(".//" + qn("p:seq") + "/" + qn("p:cTn") +
                                    "/" + qn("p:childTnLst") + "/" + qn("p:par"))
-            if len(beats) != len(s["units"]):
-                errors.append(f"p{n}: 拍数 {len(beats)} != 计划 {len(s['units'])}")
+            expect_beats = 1 if s.get("merged_box") else len(s["units"])
+            if len(beats) != expect_beats:
+                errors.append(f"p{n}: 拍数 {len(beats)} != 计划 {expect_beats}")
             spids_used = {e.get("spid") for e in timing.iter(qn("p:spTgt"))}
             ids_in_slide = {e.get("id") for e in sld.iter(qn("p:cNvPr"))}
             missing = spids_used - ids_in_slide
@@ -239,7 +240,9 @@ for i, name in enumerate(slide_names):
         y = int(off.get("y")); cy2 = int(ext2.get("cy"))
         if y > 6400000:
             continue  # 页脚
-        if y + cy2 > int(7.03 * 914400):
+        # 底边判定 2026-12-05 用户指令"阈值加 1.04in"：7.03→7.49（页面物理底 7.5 内
+        # 均可见，仅超出幻灯片真实边界才判越界——超出即内容被渲染裁切）
+        if y + cy2 > int(7.49 * 914400):
             tag = etree.QName(sp).localname
             errors.append(f"p{n}: 形状越界 y+h={((y+cy2)/914400):.2f}in ({tag})")
 

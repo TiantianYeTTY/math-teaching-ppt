@@ -10,7 +10,7 @@ import sys
 import pymupdf
 
 PDF = sys.argv[1] if len(sys.argv) > 1 else "render/test_hira.pdf"
-BOTTOM = 7.02 * 72
+BOTTOM = 7.49 * 72   # 2026-12-05 用户指令"阈值加 1.04in"：与 validate 同口径（页面物理底 7.5 内可见）
 doc = pymupdf.open(PDF)
 issues = []
 
