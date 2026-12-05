@@ -1,6 +1,13 @@
 # -*- coding: utf-8 -*-
-"""全片折行模拟审计：微软雅黑度量模拟 PowerPoint 折行 → 真实块高 vs 声明"""
+"""全片折行模拟审计：微软雅黑度量模拟 PowerPoint 折行 → 真实块高 vs 声明
+
+原理（EA-89~94）：LO 用 HiraginoSansGB 折行与 PowerPoint（微软雅黑）字宽不同，
+LO 截图对"折行型重叠"是盲区——本脚本用微软雅黑真实度量模拟 PPT 折行。
+行高锚点依赖工程行距参数（EA-91）：默认 0.30/0.44/0.65 为"行距 100% 段后 5pt"口径，
+行距不同的工程先用真机渲染校准后再套用。
+"""
 import math
+import os
 from pptx import Presentation
 from lxml import etree
 import pymupdf
@@ -14,10 +21,33 @@ def q(el): return etree.QName(el).localname
 def a_text(el):
     return "".join(t.text or "" for t in el.iter(A + "t"))
 
-FONT = pymupdf.Font(fontfile="/Users/tiantianye/Library/Fonts/msyh.ttc")
-LINE_W = (12.33 - 0.12 - 0.375) * 72   # 有效行宽 ~850pt
-PAD = 0.06                              # 块内 padding (in)
+def _find_msyh():
+    """微软雅黑字体探测：用户字体目录 → Office DFonts（macOS）"""
+    candidates = [
+        os.path.expanduser("~/Library/Fonts/msyh.ttc"),
+        "/Applications/文档编辑/Microsoft Word.app/Contents/Resources/DFonts/msyh.ttc",
+        "/Applications/Microsoft Word.app/Contents/Resources/DFonts/msyh.ttc",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(
+        "未找到微软雅黑 msyh.ttc：请从 Office 安装目录复制到 ~/Library/Fonts/"
+        "（cp '/Applications/文档编辑/Microsoft Word.app/Contents/Resources/DFonts/msyh.ttc' ~/Library/Fonts/）"
+    )
+
+FONT = pymupdf.Font(fontfile=_find_msyh())
+BOX_W = (12.33 - 0.12) * 72             # 有效行宽基线 ~879pt（全宽减框内边距）
 H_TEXT, H_FRAC, H_NEST = 0.30, 0.44, 0.65
+
+def block_line_w(el):
+    """块的有效行宽：全宽基线 − 段落缩进（marL+indent，pt）——缩进全局扣 0.375 会对
+    无缩进段产生假警报（真机 2 行模拟 3 行），必须按块实际段落属性动态算（EA-93）"""
+    marl = 0.0
+    for pPr in el.iter(f"{A}pPr"):
+        if pPr.get("marL"): marl = max(marl, float(pPr.get("marL")) / EMU * 72)
+        if pPr.get("indent"): marl += max(0.0, float(pPr.get("indent")) / EMU * 72)
+    return BOX_W - marl
 
 def block_runs(el):
     """块的 (文字宽pt, 公式宽pt, 单层分式数, 嵌套分式数)"""
@@ -59,7 +89,8 @@ def get_blocks(slide):
         if not ts: continue
         top = int(off.get("y")) / EMU
         if top < 0.90 or top > 6.50: continue
-        out.append({"el": el, "top": top, "h": int(ext.get("cy")) / EMU if ext is not None else 0,
+        cy = int(ext.get("cy")) / EMU if ext is not None and ext.get("cy") else 0
+        out.append({"el": el, "top": top, "h": cy, "kind": q(el),
                     "head": ts.replace("\n", "")[:18]})
     out.sort(key=lambda b: b["top"])
     return out
@@ -67,7 +98,8 @@ def get_blocks(slide):
 def sim_height(b):
     tw, fw, n_single, n_nested = block_runs(b["el"])
     total = tw + fw
-    lines = max(1, math.ceil(total / LINE_W + 0.02))
+    line_w = block_line_w(b["el"])
+    lines = max(1, math.ceil(total / line_w + 0.02))
     h = lines * H_TEXT
     h += min(n_single, lines) * (H_FRAC - H_TEXT)   # 单层分式行加高
     h += min(n_nested, lines) * (H_NEST - H_TEXT)   # 嵌套行加高
@@ -83,12 +115,15 @@ def main(pptx_path):
         # 模拟每块
         for b in blocks:
             b["sim_h"], b["lines"], b["row_h"] = sim_height(b)
-            if b["lines"] > 15 or b["h"] > 3.0:
-                b["skip"] = True   # 表格/超大块：文本行模型不适用
-        # 重叠判定：模拟字形底 > 下一块 top
-        for i, b in enumerate(blocks):
+            # 表格/超大块：文本行模型不适用（EA-93/94——真机表行高由行距属性压缩）
+            has_tbl = any(True for x in b["el"].iter() if q(x) == "tbl")
+            if b["kind"] == "graphicFrame" or has_tbl or b["lines"] > 15 or b["h"] > 3.0:
+                b["skip"] = True
+        # 重叠判定：模拟字形底 > 下一块 top（skip 块不参与判定，也不作为"下一块"边界）
+        kept = [b for b in blocks if not b.get("skip")]
+        for i, b in enumerate(kept):
             sim_bottom = b["top"] + b["sim_h"]
-            nxt = blocks[i + 1] if i + 1 < len(blocks) else None
+            nxt = kept[i + 1] if i + 1 < len(kept) else None
             nxt_top = nxt["top"] if nxt else 6.95
             if sim_bottom > nxt_top + 0.02:
                 issues.append((pno + 1, b, sim_bottom, nxt_top))

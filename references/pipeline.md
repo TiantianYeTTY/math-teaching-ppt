@@ -80,6 +80,8 @@ PPT_DECK_NAME=<交付文件名> python scripts/color_audit.py > out/color_audit.
 | 选择题被拆成"题干页+表格续页"两页（拆分太散） | est 对表格页虚高 0.7~0.9in——merge_next+compact（est>7.45 时 force+渲染实测） | EA-77 |
 | 合并页段间大空白（题干与选项/答案与表格间） | est 段高虚高变可见空白——查三层行高口径；用户手排模板=框体贴合（顶距 0~0.06in） | EA-78 |
 | 手改过的 pptx LO 渲染大面积空白/公式消失 | PowerPoint 重存剥离 Fallback+cy=0 自适应框——LO 渲染手改版不可信，手术验证用 python-pptx 结构检查+文本逐字比对 | EA-53/78 |
+| PowerPoint 里重叠但 LO 截图/ check_render 全净 | 折行型重叠（LO 与 PPT 字宽不同）——跑 `sim_overflow.py` 折行模拟，0 重叠才算过 | EA-89~94 |
+| 合并可行性拿不准（est 说不行用户说可以） | est 只是初筛——用微软雅黑模拟口径算内容总高裁决；模拟可行即合并（EA-77），模拟也放不下才物理不可行如实告知（EA-105） | EA-77/105 |
 | XML 手术后 python-pptx 打开报 "Namespace prefix a14 not defined" | 搬入片段的裸 a14:m 依赖源页根声明——给目标页根 <p:sld> 注入 xmlns:a14 声明 | EA-2/手术 |
 | XML 手术后页码/内容错位 | 手改版文件名与视觉序可能不一致——先读 presentation.xml sldIdLst 建立视觉页→文件映射再操作 | 手术 |
 
@@ -162,6 +164,10 @@ PPT_DECK_NAME=<交付文件名> python scripts/color_audit.py > out/color_audit.
    合并页若段间出现大空白，根因是 est 段高虚高（EA-59 行高口径）——查行高而非加 gap；
    用户手改页的"框体贴合"（cy=0/小值 auto-fit + 绝对 y）是 PowerPoint 原生形态，
    手术/合并手改页时**保留其框几何原样**，勿按管线 est 重排。
+10. **真机口径裁决（七年级 2026-12-05 定稿）**：est 只是初筛——合并可行性与重叠修复的
+    裁决一律用**微软雅黑度量模拟**（`sim_overflow.py`，EA-89~94）或渲染实测：
+    est 拒绝但模拟可行 → 合并（EA-77）；模拟也放不下 → 物理不可行如实告知（EA-105）；
+    LO 截图仅用于布局/颜色目检，重叠判定以模拟为准（LO 字宽 ≠ PPT 字宽）。
 
 ## 6. 验收清单（逐项打勾，缺一不交付）
 

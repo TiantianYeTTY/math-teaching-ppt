@@ -18,7 +18,7 @@
 - 课件内容容易对 Word 稿**改写、提炼或遗漏**，排版上则常常出现大面积空白、内容挤压、同一道题被拦腰拆到两页；
 - 课堂教学需要**逐拍点击渐显**的动画（先出题目、再逐步出答案），手工设置 200+ 个动画点既繁琐又易漏。
 
-本技能将整个流程标准化：**Word 原样提取 → 高度估算驱动的原子组分页 → OMML 原生嵌入 + 逐拍动画 → 三层交付自检**，并对过程中的 **47 个易错点**（EA-1~109，历经六年级→九年级→八年级→七年级四轮实战沉淀）给出了根因分析与标准解法（见 [references/error-archive.md](references/error-archive.md)）。
+本技能将整个流程标准化：**Word 原样提取 → 高度估算驱动的原子组分页 → OMML 原生嵌入 + 逐拍动画 → 三层交付自检**，并对过程中的 **百余个易错点**（EA-1~109 编号体系，历经九年级→八年级→六年级→七年级四轮实战沉淀）给出了根因分析与标准解法（见 [references/error-archive.md](references/error-archive.md)）。
 
 ## 🎯 使用场景
 
@@ -74,7 +74,7 @@ git clone https://github.com/TiantianYeTTY/math-teaching-ppt.git ~/.workbuddy/sk
 
 - **Python ≥3.11**：`python-pptx`、`lxml`、`pymupdf`、`Pillow`（建议专用 venv）
 - **LibreOffice**（soffice，仅用于渲染验收；交付文件不依赖）
-- **微软雅黑**（交付字体，Windows 教室原生支持；本机 LO 渲染验收可用 `PPT_FONT` 临时换字体，需把 CJK 字体软链进 LibreOffice 字体目录，见 SKILL.md）
+- **微软雅黑**（交付字体，Windows 教室原生支持；本机 LO 渲染时自动回退 Hiragino Sans GB，仅用于布局/颜色目检——**重叠判定以 `sim_overflow.py` 折行模拟为准**，LO 截图对折行型重叠是盲区）
 - 公式最终效果以 **PowerPoint / WPS** 打开为准（LibreOffice 只渲染公式兜底文本）
 
 ## ⚠️ 重要说明
@@ -89,26 +89,28 @@ git clone https://github.com/TiantianYeTTY/math-teaching-ppt.git ~/.workbuddy/sk
 ```
 math-teaching-ppt/
 ├── README.md                  ← 本文件
-├── SKILL.md                   ← 技能正文：六阶段流程 + 10 条硬规则速查 + 参数约定
+├── SKILL.md                   ← 技能正文：六阶段流程 + 17 条硬规则速查 + 参数约定
 ├── references/
 │   ├── format-rules.md        ← 格式硬规则（用户要求逐条展开，可执行可验证）
-│   ├── error-archive.md       ← 30 条错误档案（错误 → 用户反馈原话 → 正确做法）
+│   ├── error-archive.md       ← 错误档案（错误 → 用户反馈原话 → 正确做法，EA-1~109）
 │   ├── pipeline.md            ← 管线详解 + 颜色审计 + 症状排查表 + 交付验收清单
 │   └── design-spec.md         ← 版式规格（几何/字号/色板/动画/公式形态/分页常量）
-├── scripts/                   ← 9 个参数化管线脚本（含 2 个审计工具：折行模拟 / 真机锚定）
+├── scripts/                   ← 8 个参数化管线脚本（含 2 个审计工具：折行模拟 / 动画深度自检）
 │   ├── extract_docx.py        ← Word 按文档序提取（文本/OMML/图/表）
 │   ├── preview_content.py     ← 提取结果可读预览
 │   ├── plan_slides.py         ← 原子组分页计划（高度估算 + 再平衡）
 │   ├── check_plan.py          ← 覆盖率 100% + 无重复校验
 │   ├── build_pptx.py          ← pptx 构建（公式/表格/动画/过渡）
 │   ├── validate.py            ← 8 项硬校验
-│   └── check_render.py        ← 渲染后重叠/越底检测
+│   ├── check_render.py        ← 渲染后重叠/越底检测
+│   ├── sim_overflow.py        ← 微软雅黑折行模拟审计（交付前必跑）
+│   └── audit_animation.py     ← 全片动画深度自检（12 维度）
 └── assets/                    ← 参考样例（52 页定稿 PPT + 设计记录 + 分页计划样例）
 ```
 
 ## 🐛 已知踩坑点（节选）
 
-[references/error-archive.md](references/error-archive.md) 中记录了完整的 30 条「错误 → 用户反馈原话 → 正确做法」，包括：
+[references/error-archive.md](references/error-archive.md) 记录了完整的「错误 → 用户反馈原话 → 正确做法」档案（百余条），包括：
 
 - 公式回落为线性文本的两个致命坑：`xmlns:a14` 必须声明在 `mc:Choice` 上（MCE 作用域规则）；lxml 建 mc 元素必须传 `nsmap`（否则前缀变 `ns0:`）；
 - 裸 `a14:m` 会被 LibreOffice 整段丢弃，必须用 `mc:AlternateContent` 包裹；
