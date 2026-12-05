@@ -27,6 +27,8 @@ description: 初中数学教学 PPT 全自动生成：输入一份考点梳理 W
 13. **字号全片统一（用户 2026-12-05 硬规则）**：所有页面正文字号必须一致（1.0 档 16pt）；1.0 档装不下 → 拆页，绝不降档（EA-66/67）。孤小标题（（N）引导块）必须跟内容同页，跟不下退到下一页（move_block_next，EA-72）。
 14. **公式字号（EA-55）**：OMML 公式字号写 DrawingML a:rPr（PowerPoint 忽略 w:rPr），值=所在段落字号×1.125（MATH_SCALE）；颜色随段落（答案行内公式为蓝色）。
 15. **表格（EA-70/71）**：字号 14pt 固定不随页档缩放；表头行任何列不得换行（列宽先扣表头整行宽×1.1+0.18）。
+16. **跨页搬块必带三件套（EA-95~100，七年级定稿）**：从其他页搬 shape 到本页时，①搬入块重编 id（目标页 max 顶层 id+10 起段）+ 源页动画步骤同步映射 spid 并 append（cTn id 按目标页 max 偏移重编）；②块内 a:blip 的 r:embed 用 `dst.part.relate_to` 复制图片关系；③块几何改 Choice/Fallback 双分支全部 off/ext 同步。事后全片动画自检（spTgt spid vs shape id 悬空对照）。
+17. **重叠自查必须用微软雅黑度量模拟（EA-89~94，七年级定稿）**：LO 用 HiraginoSansGB 折行与 PowerPoint（微软雅黑）字宽不同——LO 截图对"折行型重叠"是盲区。交付前必跑 `python scripts/sim_overflow.py <pptx>`（模拟输出 0 重叠才算过），工具沉淀见 scripts/。行高真机锚点：纯文字行 0.30/单层分式 0.44/嵌套 0.65/PAD=0；表格块（graphicFrame）跳过。
 
 ## 六阶段流程（命令均可直接执行；环境变量见 references/pipeline.md）
 
@@ -68,10 +70,18 @@ python scripts/check_render.py <pdf>                        # 文本重叠/越�
 ```
 然后 **90dpi 逐页出 PNG 截图并一页一页目检**（重点：颜色语义、图题同页、双图并排、组间空行、无遮挡、无大面积空白）。两点环境事实：
 - 本机 LibreOffice 无微软雅黑且不自动 CJK 回退（渲染成豆腐/替换成无关字体）：把 `Hiragino Sans GB.ttc` 软链进 LibreOffice 字体目录后用 `PPT_FONT="Hiragino Sans GB"` 构建验证版（交付文件字体不变）。
-- LO **只渲染公式 Fallback 线性文本**（如 `x^2`），截图中的线性文本是兜底非最终效果；真公式需 PowerPoint/WPS 查看。这决定了 bbox 检测对"真公式撑行遮挡"是盲区——防线是 Phase 4 前的分页估算余量（硬规则 4）。
+- LO **只渲染公式 Fallback 线性文本**（如 `x^2`），截图中的线性文本是兜底非最终效果；真公式需 PowerPoint/WPS 查看。这决定了 bbox 检测对"真公式撑行遮挡"是盲区——防线是 Phase 4 前的分页估算余量（硬规则 4）+ 下述 5.5 折行模拟审计。
+
+### Phase 5.5 微软雅黑折行模拟审计（七年级定稿，LO 截图的必配防线）
+```bash
+python scripts/sim_overflow.py <pptx>    # 模拟重叠块总数必须 0（表格块假警报除外）
+```
+原理：LO 用 HiraginoSansGB 折行，PowerPoint 用微软雅黑——字宽不同折行不同，LO 截图对"折行型重叠"是盲区（EA-89）。本脚本用 pymupdf.Font 读取微软雅黑真实度量（来自 Office DFonts 的 msyh.ttc，装在 ~/Library/Fonts），按 PowerPoint 行高锚点（纯文字行 0.30/单层分式 0.44/嵌套 0.65，七年级真机标定）模拟每块真实渲染高，对照声明高度与下一块 top 判定重叠。修复模式：块 h = 模拟高+0.04 + 页内重排（保持 gap）+ 超底页 gap 上限压 0.03 / LO 余量块再平衡（EA-109）。全部教训见 error-archive.md 第十三~十五节（EA-89~109）。
 
 ### Phase 6 交付
 拷贝 pptx 到交付目录，`shasum` 双份核对一致；更新记忆日志。
+
+**有跨页搬块/合并/拆页的交付，Phase 6 前追加动画自检**（EA-95~96，七年级定稿）：逐页比对 timing 的 spTgt spid 集合与顶层 shape id 集合（悬空=搬走块的步骤残留）、逐页拍数与块语义对照；自检范围**全片**（打印白名单=抽查残留，EA-96），页码映射每轮重算写进脚本注释。
 
 ## 参数约定（build 与 validate 必须同口径）
 

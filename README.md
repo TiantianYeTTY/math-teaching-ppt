@@ -18,7 +18,7 @@
 - 课件内容容易对 Word 稿**改写、提炼或遗漏**，排版上则常常出现大面积空白、内容挤压、同一道题被拦腰拆到两页；
 - 课堂教学需要**逐拍点击渐显**的动画（先出题目、再逐步出答案），手工设置 200+ 个动画点既繁琐又易漏。
 
-本技能将整个流程标准化：**Word 原样提取 → 高度估算驱动的原子组分页 → OMML 原生嵌入 + 逐拍动画 → 三层交付自检**，并对过程中的 **30 个易错点**给出了根因分析与标准解法（见 [references/error-archive.md](references/error-archive.md)）。
+本技能将整个流程标准化：**Word 原样提取 → 高度估算驱动的原子组分页 → OMML 原生嵌入 + 逐拍动画 → 三层交付自检**，并对过程中的 **47 个易错点**（EA-1~109，历经六年级→九年级→八年级→七年级四轮实战沉淀）给出了根因分析与标准解法（见 [references/error-archive.md](references/error-archive.md)）。
 
 ## 🎯 使用场景
 
@@ -95,7 +95,7 @@ math-teaching-ppt/
 │   ├── error-archive.md       ← 30 条错误档案（错误 → 用户反馈原话 → 正确做法）
 │   ├── pipeline.md            ← 管线详解 + 颜色审计 + 症状排查表 + 交付验收清单
 │   └── design-spec.md         ← 版式规格（几何/字号/色板/动画/公式形态/分页常量）
-├── scripts/                   ← 7 个参数化管线脚本（含适配指南注释）
+├── scripts/                   ← 9 个参数化管线脚本（含 2 个审计工具：折行模拟 / 真机锚定）
 │   ├── extract_docx.py        ← Word 按文档序提取（文本/OMML/图/表）
 │   ├── preview_content.py     ← 提取结果可读预览
 │   ├── plan_slides.py         ← 原子组分页计划（高度估算 + 再平衡）
@@ -120,7 +120,12 @@ math-teaching-ppt/
 
 ## 🛠️ 可复用脚本
 
-`scripts/` 内七个脚本均为真实课件全流程实测产物，参数化后可直接运行（详见 [SKILL.md](SKILL.md)）：
+`scripts/` 内九个脚本均为真实课件全流程实测产物，参数化后可直接运行（详见 [SKILL.md](SKILL.md)）。交付前必跑两个审计工具（七年级定稿）：
+
+```bash
+python3 scripts/sim_overflow.py <pptx>    # 微软雅黑折行模拟：LO 截图对 PPT 折行型重叠是盲区（EA-89~94）
+python3 scripts/audit_animation.py <pptx> # 全片动画深度自检（拍丢失/常显/双 mainSeq/效果完整性，EA-79~88）
+```
 
 ```bash
 # ① 提取（Word → content.json + media/）
