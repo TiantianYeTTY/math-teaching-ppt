@@ -870,6 +870,16 @@ for g in groups:
                   "cont": 0})
             held = None
         # g 为超大组：held 保留，拆块时前置合并
+    elif held is not None:
+        # 跨部分小页不得悬挂跨过异部分组（2026-12-05 八年级 3.4 页乱序教训，EA-110：
+        # 3.4 被 held 挂起后遇第四部分 4.1 超大表组，原逻辑既不合并不前置，
+        # held 被拖到 4.2 处理后才 flush → 3.4 页排在 4.1 表格页之后）。
+        # 先发出 held，再处理 g，保证页序与 Word 块序一致。
+        emit({"type": "content", "h1": held_h1, "groups": held,
+              "scale": fit_scale([u for gg in held for u in gg["units"]], MIN_SC) or MIN_SC,
+              "cont": 0})
+        held = None
+        held_h1 = None
     pre = None
     if held is not None and g["h1"] == held_h1:
         pre = held
@@ -1073,6 +1083,9 @@ def manual_overrides(slides):
             u = src["units"].pop(ui)
             if not src["units"]:
                 del slides[idx]["groups"][gi]
+            if not slides[idx]["groups"]:
+                # 源页被抽空：删页防空壳残留（2026-12-05 八年级教训，EA-112：空壳页 fill 负数）
+                del slides[idx]
             moved = [u]
             prev = slides[idx - 1]
             sc_a = _fit_or(_page_units(prev) + moved, ov.get("scale"))
@@ -1102,8 +1115,12 @@ def manual_overrides(slides):
                 print("manual override: move_blocks_to_prev %s no matching units, skip" % ov["anchor_block"])
                 continue
             _append_units(slides[idx], moved)
+            if not nxt["groups"]:
+                # 源页被抽空：删页防空壳残留（2026-12-05 八年级教训，EA-112）
+                del slides[idx + 1]
             retitle(slides[idx])
-            retitle(nxt)
+            if idx + 1 < len(slides):
+                retitle(slides[idx + 1])
             print("manual override: moved blocks %s from p%d to p%d (图题同页)" % (
                 sorted(blocks), idx + 2, idx + 1))
         elif act == "move_block_next":
@@ -1117,11 +1134,12 @@ def manual_overrides(slides):
             if not src["units"]:
                 del slides[idx]["groups"][gi]
             if not slides[idx]["groups"]:
-                # 锚点页变空（不该发生，防御）
-                print("manual override: move_block_next %s left empty page, revert" % ov["anchor_block"])
-                slides[idx]["groups"] = [{"units": [u], "gtitle": u.get("gtitle")}]
-                continue
-            nxt = slides[idx + 1]
+                # 源页被抽空（孤块独占页下移的合法情形，如复旦26答案孤行 2026-12-05，EA-112）：
+                # 删除空页而非回退——回退会让孤行页残留
+                del slides[idx]
+                nxt = slides[idx]   # 原下一页现处 idx 位
+            else:
+                nxt = slides[idx + 1]
             nxt["groups"].insert(0, {"units": [u], "gtitle": u.get("gtitle")})
             retitle(slides[idx])
             retitle(nxt)

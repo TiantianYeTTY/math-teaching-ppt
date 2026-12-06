@@ -30,6 +30,18 @@ description: 初中数学教学 PPT 全自动生成：输入一份考点梳理 W
 16. **跨页搬块必带三件套（EA-95~100，七年级定稿）**：从其他页搬 shape 到本页时，①搬入块重编 id（目标页 max 顶层 id+10 起段）+ 源页动画步骤同步映射 spid 并 append（cTn id 按目标页 max 偏移重编）；②块内 a:blip 的 r:embed 用 `dst.part.relate_to` 复制图片关系；③块几何改 Choice/Fallback 双分支全部 off/ext 同步。事后跑 `audit_animation.py` 全片语义级自检（EA-82：存在性判定会假绿）。
 17. **重叠自查必须用微软雅黑度量模拟（EA-89~94，七年级定稿）**：LO 用 HiraginoSansGB 折行与 PowerPoint（微软雅黑）字宽不同——LO 截图对"折行型重叠"是盲区。交付前必跑 `python scripts/sim_overflow.py <pptx>`（模拟输出 0 重叠才算过），工具沉淀见 scripts/。行高真机锚点：纯文字行 0.30/单层分式 0.44/嵌套 0.65/PAD=0；表格块（graphicFrame）跳过。
 
+## 手改版手术纪律（用户在 PowerPoint/WPS 手动修改后的协作流程 · EA-117~130）
+
+用户手动修改并保存的 pptx 是**唯一基准**——任何情况下不得重建覆盖。全部手术遵循以下纪律（详细事故档案 references/error-archive.md 第十五节 EA-117~130）：
+
+1. **修改前**：①`cp` 备份手改版（带时间戳）；②跑 `scripts/audit_ownership.py` 建立内容归属基线；③**提醒用户已保存**（未保存的编辑器手改不可恢复，EA-119）。
+2. **修改方式**：①**只做用户指定或审计确认的最小修改**——检查=只读（EA-120），发现问题报告而非重建；②**文本/结构修改走 python-pptx 规范路径**（Presentation→修改→save，序列化器与管线 build 同源——裸 lxml 重写整页 XML 会产出 PowerPoint 判"内容有问题"的文件，触发"修复"弹窗=删除不可解析部分=内容静默丢失，EA-117/118）；③**几何微调走数字级手术**（只改 xfrm off/ext 数值，最小规范风险）。
+3. **匹配铁律**：①文本匹配定位框（框文本前缀，graphicFrame 表格同法）；②**空文本框（图框/装饰条/分隔线）必须限定内容区 y∈(0.90,6.50) 且按 y/h 双条件定位**——页面上空文本框 ≥3 类，靠遍历顺序命中=灾难（EA-123 装饰条事故）；③graphicFrame 的 xfrm 是 `p:xfrm`（非 a:xfrm，EA-130）。
+4. **双分支同步**：凡改几何/文本，Choice 与 Fallback 两个分支的 off/ext 全部同步（EA-100）。
+5. **修改后**：①**内容零改动验证**（逐页段落文本快照 diff——只允许目标修改产生差异）；②**语义快照 diff**（几何+文本快照，确认"只改了该改的"）；③LO 渲染目检 + ④**请用户 PowerPoint 打开验证**（修复弹窗 = 立即回退，EA-118）。
+6. **重 build 后**：必须重跑手改应用步骤（重 build 不含手改，EA-126）；审计报告"问题突然消失"与"突然出现"同样可疑。
+7. **品牌参数**：PPT 页脚 =「Oli教室专用 · N/M」（用户明确要求，EA-128）；代码署名 = TiantianYe。
+
 ## 六阶段流程（命令均可直接执行；环境变量见 references/pipeline.md）
 
 ### Phase 0 建工程目录
@@ -78,6 +90,12 @@ python scripts/sim_overflow.py <pptx>    # 模拟重叠块总数必须 0（表�
 ```
 原理与行高锚点见硬规则 17（EA-89~94）；修复模式（块 h = 模拟高+0.04 + 页内重排 + 超底页 gap 上限压 0.03 / LO 余量块再平衡）见 error-archive.md EA-109。⚠️ 修复→cp→重跑审计三步闭环，确认审计读的是修复后文件（EA-94）。
 
+### Phase 5.7 交付前全片综合审计（audit_full.py，八年级沉淀 EA-129）
+```bash
+python scripts/audit_full.py    # 10 维度：装饰条/分隔线/页脚/标题/字号/间距/归属/覆盖率/重叠越底/动画
+```
+输出问题清单分级修复后**复跑清零**。注意：组间 0.42 = 设计规范（GROUP_GAP，硬规则 9），与真不均区分；用户手改页的框重叠 = 用户意图，豁免并汇报。
+
 ### Phase 6 交付
 拷贝 pptx 到交付目录，`shasum` 双份核对一致；更新记忆日志。
 
@@ -100,10 +118,12 @@ python scripts/audit_animation.py <pptx>   # 语义级 12 维度自检（拍丢�
 
 ## 协作约定
 
+- **用户手改后的文件是唯一基准（覆盖前句）**：用户在 PowerPoint/WPS 手改保存后的 pptx，其手改内容优先于任何管线产物——后续修改一律在用户版本上做最小手术（见"手改版手术纪律"），**重建前必须征得用户同意**。用户手改后提醒保存（未保存的编辑器修改不可恢复，EA-119）。
 - 定稿 pptx 只读：用户认可的成品是模板基准，任何情况下不得修改；改版式=改脚本常量后重建。
 - 分页参数调整（字号/容量/档位）集中在 `plan_slides.py` 头部常量；改完必须全链重跑（plan→check→build→validate→render→目检）。⚠️ **plan_slides 是模块级执行脚本：build_pptx import 它的副作用=重跑分页并覆写 plan/slides.json**（EA-76）——读取 json 前确认配置未被改动；通用化（清项目配置）只在 skill 副本做，工程副本保留配置。
 - 页级合并工具带（2026-12-05 定稿）：`merge_next`（est≤7.45 放行 / force 跳过守卫+渲染实测）、`move_blocks_to_prev`（图题同页）、`move_block_next`（孤标题）、`tag_page`（合框兜底）——详见 pipeline.md §5b/§6b。
 - 版式/结构细节见 `references/design-spec.md`；管线细节与排查手册见 `references/pipeline.md`；所有历史错误与修复见 `references/error-archive.md`（新错误必须追加，保留用户反馈原话）。
+- **审计工具（交付前/手改合并必跑）**：`scripts/audit_full.py`（全片 10 维度综合审计，EA-129）、`scripts/audit_ownership.py`（内容归属+页序单调性，EA-121/122）、`scripts/merge_sim.py`（合并可行性模拟，EA-105）。
 - 参考样例：
   - `assets/九年级期中考点梳理教学课件_定稿参考.pptx`（77 页**定稿**，2026-10-23 用户在管线 v2.7 基础上手动修改后冻结，**只读禁改**）——同题同页缩图合并（UG）、大标题新开页（UH）、4.2 每小节新页+题干图同页（规则 11）、压轴一三并二等全部页级形态的样式基准；
   - `assets/九年级工程设计与结构记录.md`（版式常量/页面形态样本/分页引擎要点/op 新键 img_cap·absorb_pages·cont/版本史）；

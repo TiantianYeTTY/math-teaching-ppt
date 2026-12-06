@@ -232,6 +232,7 @@ for i, name in enumerate(slide_names):
             errors.append(f"p{n}: 非白名单颜色 {v}")
     # I 越界（页脚区域除外）
     spTree = sld.find(".//" + qn("p:cSld") + "/" + qn("p:spTree"))
+    footer_txt = os.environ.get("PPT_FOOTER", "Oli教室专用")
     for sp in spTree:
         off = sp.find(".//" + qn("a:off"))
         ext2 = sp.find(".//" + qn("a:ext"))
@@ -239,7 +240,12 @@ for i, name in enumerate(slide_names):
             continue
         y = int(off.get("y")); cy2 = int(ext2.get("cy"))
         if y > 6400000:
-            continue  # 页脚
+            # 页脚豁免仅限真实页脚（署名文本/页码格式）——2026-12-05 八年级教训：
+            # 正文框（图注/答案）被推进推到 7.0+ 时原条件 y>7.0 一律豁免 → 漏报越界
+            # （slide53 图注框底 7.87/答案 8.57 不可见且三重检测全盲）
+            txt = "".join(t.text or "" for t in sp.iter(qn("a:t")))
+            if footer_txt in txt or re.search(r"\d+\s*/\s*\d+", txt):
+                continue
         # 底边判定 2026-12-05 用户指令"阈值加 1.04in"：7.03→7.49（页面物理底 7.5 内
         # 均可见，仅超出幻灯片真实边界才判越界——超出即内容被渲染裁切）
         if y + cy2 > int(7.49 * 914400):
